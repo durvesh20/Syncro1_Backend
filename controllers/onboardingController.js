@@ -3,6 +3,7 @@ const StaffingPartner = require('../models/StaffingPartner');
 const User = require('../models/User');
 const { validateEmail, validateMobile, validateGST, validatePAN } = require('../utils/validators');
 const notifyCRM = require('../utils/notifyCRM')
+const { phoneLookupVariants } = require('../utils/phone');
 
 
 // Helper function to get completed fields
@@ -499,9 +500,9 @@ exports.validateField = async (req, res) => {
 
             mobile: async (val) => {
                 if (!validateMobile(val)) {
-                    return { valid: false, message: 'Invalid mobile number. Please provide 10-digit number' };
+                    return { valid: false, message: 'Invalid mobile number for the selected country code' };
                 }
-                const exists = await User.findOne({ mobile: val });
+                const exists = await User.findOne({ mobile: { $in: phoneLookupVariants(val) } });
                 if (exists) {
                     return { valid: false, message: 'Mobile number already registered' };
                 }

@@ -50,6 +50,83 @@ function endOfDay(dateStr) {
   return d;
 }
 
+// ---- candidate "on hold" display status -----------------------------------
+// Mirrors src/utils/statusHelper.js in Syncro1-WebApp (isJobStatusOnHold +
+// isCandidateInReview + isCandidateOnHold). A candidate reads as "Candidate On
+// Hold" only when BOTH are true:
+//   1. the parent job is ON_HOLD, and
+//   2. the candidate is still awaiting a review decision.
+// Candidates past review (offer, joined, rejected, ...) keep their real status,
+// because the hold never froze them. Keep these sets in sync with the webapp.
+
+const CANDIDATE_ON_HOLD_LABEL = 'Candidate On Hold';
+
+const S1_REVIEW_PENDING_STATUSES = new Set([
+  'S1_REVIEW', 'ADMIN_REVIEW', 'PENDING_REVIEW', 'PENDING_ADMIN_APPROVAL',
+  'ADMIN_PENDING', 'CONSENT_CONFIRMED', 'PRESCREEN_PENDING'
+]);
+
+const S1_SCREEN_SELECTED_STATUSES = new Set([
+  'S1_SCREEN_SELECT', 'S1_SELECTED', 'ADMIN_APPROVED', 'SCREEN_SELECT',
+  'SCREEN_SELECTED', 'SELECT_SCREEN', 'S1_SCREEN_SELECTED', 'S1_SELECT_SELECT',
+  'S1_SELECT'
+]);
+
+const COMPANY_REVIEW_STATUSES = new Set([
+  'SENT_TO_CLIENT', 'COMPANY_REVIEW', 'SUBMITTED', 'CLIENT_REVIEW'
+]);
+
+// Shortlisted-family states that still read as "Sent To Client" while every
+// round is untouched — the webapp derives this via getSecondaryStatus().
+const SHORTLISTED_AWAITING_STATUSES = new Set([
+  'SHORTLISTED', 'SLOTS_NOT_PUBLISHED', 'SLOTS_PUBLISHED',
+  'ROUND_SELECTED_NEXT', 'ROUND_SELECTED_DIRECT_HR', 'ROUND_ON_HOLD'
+]);
+
+function normalizeStatus(value) {
+  return String(value == null ? '' : value).trim().toUpperCase().replace(/[\s-]+/g, '_');
+}
+
+function isJobStatusOnHold(value) {
+  const s = normalizeStatus(value).replace(/_/g, '');
+  return s === 'ONHOLD' || s === 'HOLD';
+}
+
+function isCandidateAwaitingReview(doc) {
+  const status = normalizeStatus(getPath(doc, 'status'));
+  if (!status) return false;
+
+  // 1. Internal S1 review (pending, or screen-selected and awaiting dispatch)
+  if (S1_REVIEW_PENDING_STATUSES.has(status)) return true;
+  if (S1_SCREEN_SELECTED_STATUSES.has(status)) return true;
+
+  // 2. Company / client review
+  if (COMPANY_REVIEW_STATUSES.has(status)) return true;
+
+  // 3. Shortlisted but no round has started yet -> still with the company
+  if (SHORTLISTED_AWAITING_STATUSES.has(status)) {
+    const rounds = getPath(doc, 'rounds');
+    if (Array.isArray(rounds) && rounds.length > 0) {
+      if (rounds.every((r) => normalizeStatus(r && r.status) === 'NOT_STARTED')) return true;
+    }
+  }
+
+  // 4. Catch-all for any COMPANY_*/CLIENT_* review or pending variant
+  if (
+    (status.includes('COMPANY') || status.includes('CLIENT')) &&
+    (status.includes('REVIEW') || status.includes('PENDING'))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function isCandidateOnHold(doc) {
+  if (!isJobStatusOnHold(getPath(doc, 'jobInfo.status'))) return false;
+  return isCandidateAwaitingReview(doc);
+}
+
 // ---- report-type listing --------------------------------------------------
 
 function getReportTypesForRole(role) {
@@ -231,6 +308,12 @@ function computeValue(doc, fieldDef) {
       if (userStatus === 'PENDING_EMAIL_VERIFICATION') return 'PENDING_EMAIL_VERIFICATION';
 
       return verStatus || userStatus || 'REGISTERED';
+    }
+    case 'cand_displayStatus': {
+      // "Candidate On Hold" while the parent job is ON_HOLD and the candidate is
+      // still awaiting review. Blank otherwise — this column flags the hold only,
+      // it deliberately does NOT mirror the "Current Status" column.
+      return isCandidateOnHold(doc) ? CANDIDATE_ON_HOLD_LABEL : '';
     }
     case 'submissionToHireRatio': {
       const submitted = getPath(doc, 'metrics.totalSubmissions') || 0;
@@ -460,6 +543,11 @@ function buildProjection(reportType, selectedFields, role) {
         case 'co_status':
           proj['userInfo.status'] = 1;
           proj['verificationStatus'] = 1;
+          break;
+        case 'cand_displayStatus':
+          proj['status'] = 1;
+          proj['jobInfo.status'] = 1;
+          proj['rounds.status'] = 1;
           break;
         case 'cand_fullName':
           proj['firstName'] = 1;

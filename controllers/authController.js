@@ -12,6 +12,7 @@ const sendTokenResponse = require('../utils/sendTokenResponse');
 const notifyCRM = require('../utils/notifyCRM')
 const auditService = require('../services/auditService');
 const { validateEmail, validateMobile, isWorkEmail } = require('../utils/validators');
+const { normalizePhone, phoneLookupVariants } = require('../utils/phone');
 
 // Check if we should skip mobile OTP (for development)
 const skipMobileOTP = process.env.WHATSAPP_ENABLED !== 'true';
@@ -192,14 +193,14 @@ exports.initTalentPartnerRegistration = async (req, res) => {
     if (!validateMobile(mobile)) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid mobile number. Please provide 10-digit number'
+        message: 'Invalid mobile number for the selected country code'
       });
     }
 
     const passwordToUse = password && password.length >= 8 ? password : crypto.randomBytes(16).toString('hex');
 
     const normalizedEmail = email.toLowerCase().trim();
-    const normalizedMobile = mobile.replace(/\D/g, '').slice(-10);
+    const normalizedMobile = normalizePhone(mobile);
 
     const existingEmail = await User.findOne({ email: normalizedEmail });
     if (existingEmail) {
@@ -209,7 +210,7 @@ exports.initTalentPartnerRegistration = async (req, res) => {
       });
     }
 
-    const existingMobile = await User.findOne({ mobile: normalizedMobile });
+    const existingMobile = await User.findOne({ mobile: { $in: phoneLookupVariants(normalizedMobile) } });
     if (existingMobile) {
       return res.status(400).json({
         success: false,
@@ -403,14 +404,14 @@ exports.initFreelancerRegistration = async (req, res) => {
     if (!validateMobile(mobile)) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid mobile number. Please provide 10-digit number'
+        message: 'Invalid mobile number for the selected country code'
       });
     }
 
     const passwordToUse = password && password.length >= 8 ? password : crypto.randomBytes(16).toString('hex');
 
     const normalizedEmail = email.toLowerCase().trim();
-    const normalizedMobile = mobile.replace(/\D/g, '').slice(-10);
+    const normalizedMobile = normalizePhone(mobile);
 
     const existingEmail = await User.findOne({ email: normalizedEmail });
     if (existingEmail) {
@@ -420,7 +421,7 @@ exports.initFreelancerRegistration = async (req, res) => {
       });
     }
 
-    const existingMobile = await User.findOne({ mobile: normalizedMobile });
+    const existingMobile = await User.findOne({ mobile: { $in: phoneLookupVariants(normalizedMobile) } });
     if (existingMobile) {
       return res.status(400).json({
         success: false,
@@ -591,13 +592,13 @@ exports.initCompanyRegistration = async (req, res) => {
     if (!validateMobile(mobile)) {
       return res.status(400).json({
         success: false,
-        message: 'Invalid mobile number. Please provide 10-digit number'
+        message: 'Invalid mobile number for the selected country code'
       });
     }
     const passwordToUse = password && password.length >= 8 ? password : crypto.randomBytes(16).toString('hex');
 
     const normalizedEmail = email.toLowerCase().trim();
-    const normalizedMobile = mobile.replace(/\D/g, '').slice(-10);
+    const normalizedMobile = normalizePhone(mobile);
 
     const existingEmail = await User.findOne({ email: normalizedEmail });
     if (existingEmail) {
@@ -607,7 +608,7 @@ exports.initCompanyRegistration = async (req, res) => {
       });
     }
 
-    const existingMobile = await User.findOne({ mobile: normalizedMobile });
+    const existingMobile = await User.findOne({ mobile: { $in: phoneLookupVariants(normalizedMobile) } });
     if (existingMobile) {
       return res.status(400).json({
         success: false,

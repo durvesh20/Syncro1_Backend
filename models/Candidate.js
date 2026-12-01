@@ -1064,4 +1064,46 @@ candidateSchema.post('updateOne', async function () {
   }
 });
 
+// ── Audit trail: guarantee every entry carries the actor's identity ─────────
+// The auditTrail schema stores actorEmail / actorFirstName / actorLastName as a
+// snapshot so a log line is readable on its own, with no join. Most writers
+// (notably writeAudit() in pipelineController, used by ~36 pipeline actions, and
+// candidateLifecycleService) only set actorId, which left those columns blank in
+// the admin activity log.
+//
+// Rather than patch every call site, backfill here: any newly added entry that
+// has an actorId but no actorEmail gets the snapshot filled in from the User
+// record. One batched lookup per save, and only when something is missing, so
+// saves that already carry identity cost nothing.
+candidateSchema.pre('save', async function (next) {
+  try {
+    if (!this.isModified('auditTrail') || !Array.isArray(this.auditTrail)) return next();
+
+    const needs = this.auditTrail.filter((e) => e && e.actorId && !e.actorEmail);
+    if (needs.length === 0) return next();
+
+    const ids = [...new Set(needs.map((e) => String(e.actorId)))];
+    const users = await mongoose.model('User')
+      .find({ _id: { $in: ids } })
+      .select('email firstName lastName role')
+      .lean();
+
+    const byId = new Map(users.map((u) => [String(u._id), u]));
+    for (const entry of needs) {
+      const u = byId.get(String(entry.actorId));
+      if (!u) continue;
+      entry.actorEmail = u.email || '';
+      entry.actorFirstName = u.firstName || '';
+      entry.actorLastName = u.lastName || '';
+      if (!entry.actorRole && u.role) entry.actorRole = u.role;
+      if (!entry.timestamp) entry.timestamp = new Date();
+    }
+    return next();
+  } catch (err) {
+    // Never block a candidate save because identity enrichment failed.
+    console.error('[AUDIT_TRAIL_HOOK] Failed to backfill actor identity:', err.message);
+    return next();
+  }
+});
+
 module.exports = mongoose.model('Candidate', candidateSchema);

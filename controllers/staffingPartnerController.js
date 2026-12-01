@@ -21,6 +21,7 @@ const AADHAAR_VERIFICATION_ENABLED =
 const notifyCRM = require('../utils/notifyCRM');
 const auditService = require('../services/auditService');
 const { transition, ACTIONS, PIPELINE_STATES } = require('../services/pipelineStateMachine');
+const { phoneLookupVariants } = require('../utils/phone');
 
 // ============================================================
 // PROFILE ROUTES
@@ -139,7 +140,11 @@ exports.updateBasicInfo = async (req, res) => {
     if (mobile && !user.mobileVerified) {
       const normalizedMobile = mobile.trim();
       if (normalizedMobile !== user.mobile) {
-        const mobileExists = await User.findOne({ mobile: normalizedMobile });
+        // Variants so a number already held in E.164 by another account is still seen.
+        const mobileExists = await User.findOne({
+          mobile: { $in: phoneLookupVariants(normalizedMobile) },
+          _id: { $ne: user._id },
+        });
         if (mobileExists) {
           return res.status(400).json({
             success: false,

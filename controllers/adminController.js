@@ -353,9 +353,10 @@ exports.getPendingVerifications = async (req, res) => {
         .sort({ createdAt: 1 })
         .select(
           'companyName decisionMakerName designation city state ' +
+          'landlineNumber createdAt submittedAt ' +
           'verificationStatus verificationNotes rejectionReason ' +
           'verifiedAt verifiedBy profileCompletion documents ' +
-          'kyc hiringPreferences billing legalConsents uniqueId assignedTo'
+          'kyc clientAgreement legalConsents uniqueId assignedTo'
         );
     }
 
@@ -4236,6 +4237,40 @@ exports.setJobReportTrackerByAdmin = async (req, res) => {
   }
 };
 
+// Single source of truth for the "Active Candidates Interview" stat card.
+// Assessment and interview stages only: excludes Client Screen Select (merely
+// shortlisted), every offer/onboarding/placed state, and all rejections.
+// Consumed in two places, which is the point of hoisting it here:
+//   1. resolveAdminStatusQuery('ACTIVE_INTERVIEW_ASSESSMENT') -> table filter
+//   2. getAllCandidates -> stats.activeInterviews (the number on the card)
+// Editing this list moves the count and the filter together, so they cannot drift.
+const ACTIVE_INTERVIEW_ASSESSMENT_STATUSES = [
+  // Assessment stage
+  'ASSESSMENT_PENDING',
+  'ASSESSMENT_LINK_SENT',
+  'ASSESSMENT_LINK_COMPLETE',
+  'ASSESSMENT_PASSED',
+  // Slot / scheduling stage
+  'SLOTS_NOT_PUBLISHED',
+  'SLOTS_PUBLISHED',
+  'SLOT_ASSIGNED',
+  'SLOT_DETAILS_SHARED',
+  // Interview stage
+  'INTERVIEW_SCHEDULED',
+  'INTERVIEW_CONFIRMED',
+  'ACTIVE_INTERVIEWS',
+  'INTERVIEWED',
+  'INTERVIEW_CONDUCTED',
+  // Round outcomes that keep the candidate in process
+  'ROUND_SELECTED_NEXT',
+  'ROUND_SELECTED_DIRECT_HR',
+  'ROUND_ON_HOLD',
+  // HR round
+  'HR_ROUND_PENDING',
+  'HR_SELECTED',
+  'HR_ON_HOLD'
+];
+
 const resolveAdminStatusQuery = (rawStatus) => {
   if (!rawStatus || rawStatus === 'all' || rawStatus === 'ALL') {
     return null;
@@ -4371,6 +4406,14 @@ const resolveAdminStatusQuery = (rawStatus) => {
       'CLIENT_REJECTED',
       'COMPANY_REJECTED'
     ];
+  }
+
+  // 8b. Active Interview + Assessment (powers the "Active Candidates Interview"
+  // stat card). Assessment and interview stages only: excludes Client Screen
+  // Select, every offer/onboarding/placed state, and all rejections. Kept as its
+  // own key so the narrower ACTIVE_INTERVIEWS option above keeps its meaning.
+  if (s === 'ACTIVE_INTERVIEW_ASSESSMENT') {
+    return [...ACTIVE_INTERVIEW_ASSESSMENT_STATUSES];
   }
 
   // 9. Active Interviews Group
@@ -4757,7 +4800,7 @@ exports.getAllCandidates = async (req, res) => {
         .populate('submittedBy', 'firmName firstName lastName uniqueId')
         .populate({
           path: 'job',
-          select: 'title uniqueId company',
+          select: 'title uniqueId company status',
           populate: { path: 'company', select: 'companyName uniqueId' }
         })
         .populate('company', 'companyName uniqueId')
@@ -4885,6 +4928,14 @@ exports.getAllCandidates = async (req, res) => {
       (sMap.HIRED || 0) +
       (sMap.JOINED || 0);
 
+    // Powers the "Active Candidates Interview" card. Derived from the same list
+    // the ACTIVE_INTERVIEW_ASSESSMENT filter uses, so the number on the card and
+    // the rows it filters to are always the same set.
+    const activeInterviewsCount = ACTIVE_INTERVIEW_ASSESSMENT_STATUSES.reduce(
+      (sum, key) => sum + (sMap[key] || 0),
+      0
+    );
+
     const consentPendingCount = 
       (sMap.CONSENT_PENDING || 0) + 
       (sMap.CONSENT_SENT || 0);
@@ -4919,6 +4970,7 @@ exports.getAllCandidates = async (req, res) => {
           platformTotal: totalPlatformCandidates,
           pendingReview: pendingReviewCount,
           activePipelines: activePipelinesCount,
+          activeInterviews: activeInterviewsCount,
           consentPending: consentPendingCount,
           s1ScreenSelect: s1ScreenSelectCount,
           sentToClient: sentToClientCount,

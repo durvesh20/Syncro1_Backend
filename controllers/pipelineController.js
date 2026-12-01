@@ -64,8 +64,54 @@ async function verifyCompanyCandidateOwnership(candidateId, userId) {
   return { candidate, company };
 }
 
-function writeAudit(candidate, { actorId, actorRole, action, fromState, toState, reason, roundIndex }) {
-  candidate.auditTrail.push({ actorId, actorRole, action, fromState, toState, reason, roundIndex, timestamp: new Date() });
+function writeAudit(candidate, { actorId, actorRole, actorEmail, actorFirstName, actorLastName, action, fromState, toState, reason, roundIndex }) {
+  // actorEmail / names are optional here: callers that have req.user to hand may
+  // pass them, and the Candidate pre('save') hook backfills any that are absent,
+  // so every entry ends up self-contained regardless of the call site.
+  candidate.auditTrail.push({
+    actorId,
+    actorRole,
+    actorEmail,
+    actorFirstName,
+    actorLastName,
+    action,
+    fromState,
+    toState,
+    reason,
+    roundIndex,
+    timestamp: new Date()
+  });
+}
+
+// Returns a plain-object copy of an audit trail with the actor's email/name
+// filled in. Entries written since identity snapshotting carry it already;
+// older ones only have actorId, so look those up. Read-only: never touches the
+// candidate document, so it is safe on handlers that also save.
+async function withAuditActors(auditTrail) {
+  const entries = (auditTrail || []).map((e) => (typeof e.toObject === 'function' ? e.toObject() : { ...e }));
+  const needs = entries.filter((e) => e && e.actorId && !e.actorEmail);
+  if (needs.length === 0) return entries;
+
+  try {
+    // User is required lazily elsewhere in this file too (no module-level import).
+    const User = require('../models/User');
+    const ids = [...new Set(needs.map((e) => String(e.actorId)))];
+    const users = await User.find({ _id: { $in: ids } })
+      .select('email firstName lastName role')
+      .lean();
+    const byId = new Map(users.map((u) => [String(u._id), u]));
+    for (const e of needs) {
+      const u = byId.get(String(e.actorId));
+      if (!u) continue;
+      e.actorEmail = u.email || '';
+      e.actorFirstName = u.firstName || '';
+      e.actorLastName = u.lastName || '';
+      if (!e.actorRole) e.actorRole = u.role || '';
+    }
+  } catch (err) {
+    console.error('[PIPELINE_AUDIT] Failed to resolve actor identity:', err.message);
+  }
+  return entries;
 }
 
 async function sendPipelineEmail(role, candidateId, subject, htmlContent) {
@@ -1200,6 +1246,8 @@ exports.getPipelinePreview = async (req, res) => {
       candidate.assignedSlot && (candidate.assignedSlot.isTagged || candidate.assignedSlot.candidateId || candidate.status === 'SLOT_ASSIGNED')
     );
 
+    const auditTrailWithActors = await withAuditActors(candidate.auditTrail);
+
     res.json({
       success: true,
       data: {
@@ -1209,7 +1257,7 @@ exports.getPipelinePreview = async (req, res) => {
         pipelineTemplate: pipelineTemplate,
         rounds: populatedRounds,
         hrRound: candidate.hrRound,
-        auditTrail: candidate.auditTrail || [],
+        auditTrail: auditTrailWithActors,
         statusHistory: candidate.statusHistory || [],
         job: candidate.job,
         offer: candidate.offer,
@@ -4151,6 +4199,9 @@ exports.adminGetPipelineAuditLog = async (req, res) => {
 
     const candidates = await Candidate.find(candidateMatch)
       .select('firstName lastName uniqueId status auditTrail job company submittedBy')
+      // Legacy entries (written before actor identity was snapshotted) only have
+      // an actorId, so join the User to keep the log readable for them too.
+      .populate('auditTrail.actorId', 'email firstName lastName role')
       .populate('job', 'title uniqueId')
       .populate('company', 'companyName')
       .populate('submittedBy', 'firmName firstName lastName')
@@ -4179,7 +4230,21 @@ exports.adminGetPipelineAuditLog = async (req, res) => {
           uniqueId: c.uniqueId || c.job?.uniqueId || (c._id ? `CAN-${c._id.toString().slice(-6).toUpperCase()}` : 'N/A'),
           companyName: c.company?.companyName || 'N/A',
           partnerName: c.submittedBy?.firmName || `${c.submittedBy?.firstName || ''} ${c.submittedBy?.lastName || ''}`.trim() || 'N/A',
-          ...entry.toObject()
+          ...entry.toObject(),
+          // Prefer the snapshot taken at action time; fall back to the joined
+          // User for entries written before snapshotting was in place.
+          actorEmail:
+            entry.actorEmail || entry.actorId?.email || '',
+          actorFirstName:
+            entry.actorFirstName || entry.actorId?.firstName || '',
+          actorLastName:
+            entry.actorLastName || entry.actorId?.lastName || '',
+          actorRole:
+            entry.actorRole || entry.actorId?.role || '',
+          // Keep actorId an id, not the populated User doc, so the response
+          // shape is unchanged for existing consumers.
+          actorId: entry.actorId?._id || entry.actorId || null,
+          timestamp: entry.timestamp || entry.createdAt || null
         });
       }
     }

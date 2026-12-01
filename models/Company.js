@@ -37,6 +37,14 @@ const companySchema = new mongoose.Schema({
     type: String,
     default: ''
   },
+  // Company landline. The primary number lives on the User document as
+  // `mobile`, so the "at least one contact number" rule spans two documents and
+  // is enforced in updateBasicInfo rather than by schema validation.
+  landlineNumber: {
+    type: String,
+    trim: true,
+    default: ''
+  },
   city: {
     type: String,
     required: false,
@@ -62,8 +70,17 @@ const companySchema = new mongoose.Schema({
     website: String,
     companyType: {
       type: String,
-      enum: ['Private Limited', 'LLP', 'Public Limited', 'Startup', 'MNC', 'Partnership', 'Proprietorship', 'Other']
+      // First six are the current options offered in onboarding. The rest are
+      // legacy values kept so existing company records still validate on save -
+      // dropping them would make every older document unsaveable.
+      enum: [
+        'Partnership', 'Sole Proprietorship', 'LLP', 'Pvt Ltd', 'Public Ltd', 'Other',
+        'Private Limited', 'Public Limited', 'Proprietorship', 'Startup', 'MNC'
+      ]
     },
+    // Free text captured when companyType is 'Other'. Kept separate because
+    // companyType is enum-validated and cannot hold an arbitrary value.
+    companyTypeOther: { type: String, trim: true, default: '' },
     yearEstablished: Number,
     cinNumber: String,
     llpinNumber: String,
@@ -87,7 +104,9 @@ const companySchema = new mongoose.Schema({
     industry: String,
     employeeCount: {
       type: String,
-      enum: ['1-10', '11-50', '51-200', '201-500', '500+']
+      // '500+' is a legacy band kept valid so existing company records still
+      // save; it is no longer offered in onboarding.
+      enum: ['1-10', '11-50', '51-200', '201-500', '500-1000', '1000+', '500+']
     }
   },
 
@@ -180,7 +199,6 @@ const companySchema = new mongoose.Schema({
     vendorSharingConsentIp: String,
     communicationConsent: {
       email: { type: Boolean, default: true },
-      whatsapp: { type: Boolean, default: false },
       sms: { type: Boolean, default: false }
     },
     communicationConsentAt: Date,
@@ -218,13 +236,31 @@ const companySchema = new mongoose.Schema({
   },
 
   // ==================== PROFILE COMPLETION ====================
+  // The Hiring Profile and Billing Setup onboarding steps were removed, so
+  // their completion flags are gone too - they would otherwise stay false
+  // forever and hold the progress percentage below 100. The underlying
+  // `hiringPreferences` and `billing` data fields are retained.
   profileCompletion: {
     basicInfo: { type: Boolean, default: false },
     kyc: { type: Boolean, default: false },
-    hiringPreferences: { type: Boolean, default: false },
-    billing: { type: Boolean, default: false },
     legalConsents: { type: Boolean, default: false },
-    documents: { type: Boolean, default: false }
+    documents: { type: Boolean, default: false },
+    clientAgreement: { type: Boolean, default: false }
+  },
+
+  // ==================== CLIENT ONBOARDING AGREEMENT ====================
+  // Accepted in the final onboarding step. The "For the Client" signature block
+  // is captured from the signatory rather than derived, so the stored record
+  // reflects exactly what was shown and agreed to.
+  clientAgreement: {
+    accepted: { type: Boolean, default: false },
+    acceptedAt: Date,
+    acceptedIp: String,
+    agreementVersion: { type: String, default: 'client-onboarding-2026-11-25' },
+    companyName: { type: String, trim: true, default: '' },
+    signatoryName: { type: String, trim: true, default: '' },
+    signatoryTitle: { type: String, trim: true, default: '' },
+    acceptedUserAgent: { type: String, default: '' }
   },
   basicInfoCompletedAt: Date,
 

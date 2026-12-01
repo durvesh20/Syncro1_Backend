@@ -47,8 +47,9 @@ class CandidateLifecycleService {
     }
 
     // ── Safety net: block actions when parent job is ON_HOLD ──
-    // Admin/sub_admin are exempt (they get a frontend warning instead).
-    if (userRole !== 'admin' && userRole !== 'sub_admin') {
+    // Mirrors middleware/jobOnHoldGuard.js — admin, sub_admin and the hiring
+    // company are exempt; the hold only freezes talent-partner activity.
+    if (userRole !== 'admin' && userRole !== 'sub_admin' && userRole !== 'company') {
       const jobDoc = typeof candidate.job === 'object'
         ? candidate.job
         : await Job.findById(candidate.job).select('status').lean();

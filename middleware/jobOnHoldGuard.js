@@ -1,6 +1,8 @@
 // middleware/jobOnHoldGuard.js
 // Blocks mutating pipeline actions when the parent job is ON_HOLD.
-// Admin and sub_admin roles are EXEMPT (they get a frontend warning instead).
+// Admin, sub_admin and company roles are EXEMPT — the hold only stops talent
+// partners from feeding new candidates/bookings into the job. The hiring side
+// (Syncro1 staff and the company that owns the job) keeps full control.
 
 const Job = require('../models/Job');
 const Candidate = require('../models/Candidate');
@@ -12,15 +14,28 @@ const Candidate = require('../models/Candidate');
  *   1. req.params.jobId  → direct job route
  *   2. req.params.id     → candidate route (looks up candidate.job)
  *
- * Admin / sub_admin users are exempt — the frontend shows a warning dialog instead.
+ * Exempt from the block:
+ *   - admin / sub_admin  (Syncro1 staff)
+ *   - company            (the hiring company that owns the job, incl. its sub-admins,
+ *                         who carry role 'company' and are identified by createdBy)
+ *   - req.developer      (the company's own /api/v1 integration — developerAuth does
+ *                         not populate req.user, so it is matched on req.developer)
+ *
+ * Effectively this leaves only talent-partner roles blocked.
  *
  * Attach AFTER auth middleware and BEFORE the controller.
  */
 const jobOnHoldGuard = async (req, res, next) => {
   try {
-    // Admin and sub_admin are exempt from the backend block
+    // The company's own API integration (developerAuth sets req.developer, not
+    // req.user) acts on behalf of the company — exempt, same as a company user.
+    if (req.developer) {
+      return next();
+    }
+
+    // Syncro1 staff and the hiring company are exempt from the backend block.
     const userRole = req.user?.role;
-    if (userRole === 'admin' || userRole === 'sub_admin') {
+    if (userRole === 'admin' || userRole === 'sub_admin' || userRole === 'company') {
       return next();
     }
 

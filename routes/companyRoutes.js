@@ -17,6 +17,7 @@ const {
   removeTeamMember,
   updateLegalConsents,
   uploadDocuments,
+  acceptClientAgreement,
   submitProfile,
   getDashboard,
 
@@ -265,6 +266,9 @@ router.put('/profile/legal-consents', checkCompanyPermission('MANAGE_SETTINGS'),
 
 // Section 8: Documents
 router.put('/profile/documents', checkCompanyPermission('MANAGE_SETTINGS'), uploadDocuments);
+
+// Client Onboarding Agreement - final onboarding step before review
+router.put('/profile/client-agreement', checkCompanyPermission('MANAGE_SETTINGS'), acceptClientAgreement);
 
 // Document Upload with File Handler
 router.post(

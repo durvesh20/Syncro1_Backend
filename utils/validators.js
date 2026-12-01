@@ -1,13 +1,15 @@
 // utils/validators.js
+const { isValidMobile } = require('./phone');
+
 const validateEmail = (email) => {
     const re = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     return re.test(email);
 };
 
-const validateMobile = (mobile) => {
-    const cleaned = mobile.replace(/\D/g, '');
-    return cleaned.length === 10;
-};
+// Accepts E.164 ("+971501234567") as well as the bare 10-digit Indian number
+// that older clients and existing rows still send. Country-specific length
+// rules live in utils/phone.js.
+const validateMobile = (mobile) => isValidMobile(mobile);
 
 const validateGST = (gst) => {
     const re = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;

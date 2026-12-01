@@ -44,6 +44,7 @@ const CANDIDATE_DETAILS_SECTION = {
     { key: 'cand_email', label: 'Email', path: 'email', type: 'string', default: true },
     { key: 'cand_mobile', label: 'Mobile', path: 'mobile', type: 'string', default: false },
     { key: 'cand_status', label: 'Current Status', path: 'status', type: 'string', default: true },
+    { key: 'cand_displayStatus', label: 'On Hold Status', path: null, type: 'string', compute: 'cand_displayStatus', default: false },
     { key: 'cand_education', label: 'Education (Candidate Profile)', type: 'string', compute: 'cand_education', default: false },
     { key: 'cand_aiEducation', label: 'Education (Resume)', type: 'string', compute: 'cand_aiEducation', default: false },
     { key: 'cand_writeup', label: 'Remark / Writeup', type: 'string', compute: 'cand_writeup', default: false },

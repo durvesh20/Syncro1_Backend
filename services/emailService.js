@@ -1,6 +1,23 @@
 // backend/services/emailService.js
 const { BrevoClient } = require('@getbrevo/brevo');
 
+// Email bodies are built with template literals, so any value that lands in the
+// HTML has to be escaped. This matters most for temporary passwords: the
+// generator's alphabet includes '&', and an unescaped '&' can be swallowed as
+// an HTML entity, so the recipient would copy a password that no longer matches
+// the one we hashed.
+const escapeHtml = (value) => String(value ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#039;');
+
+// Email clients strip <script>, so a real clipboard button cannot work inside a
+// message. 'user-select: all' is the closest equivalent that does: one tap or
+// click selects the whole password, so the recipient only has to copy.
+const SELECT_ALL_STYLE = '-webkit-user-select:all; -moz-user-select:all; -ms-user-select:all; user-select:all; cursor:pointer;';
+
 class EmailService {
   constructor() {
     this.skipEmail = process.env.SKIP_EMAIL === 'true';
@@ -209,10 +226,10 @@ class EmailService {
             <h1>🎉 Welcome to Syncro1!</h1>
           </div>
           <div class="content">
-            <h2>Hello ${name}!</h2>
+            <h2>Hello ${escapeHtml(name)}!</h2>
             <p>Your account has been created successfully. Here's your temporary password to get started:</p>
             <div class="password-box">
-              <p class="password">${tempPassword}</p>
+              <p class="password" style="${SELECT_ALL_STYLE}">${escapeHtml(tempPassword)}</p>
             </div>
             <div class="warning">
               ⚠️ <strong>Important:</strong> You will be required to change this password immediately after your first login.
@@ -778,7 +795,7 @@ class EmailService {
                             <tr>
                               <td style="padding:12px 0 4px;">
                                 <span style="font-size:13px; color:#94a3b8;">Temporary Password</span><br>
-                                <span style="font-size:20px; font-weight:700; color:#4f46e5; font-family:'Courier New', monospace; letter-spacing:2px;">${password}</span>
+                                <span style="font-size:20px; font-weight:700; color:#4f46e5; font-family:'Courier New', monospace; letter-spacing:2px; ${SELECT_ALL_STYLE}">${escapeHtml(password)}</span>
                               </td>
                             </tr>
                           </table>

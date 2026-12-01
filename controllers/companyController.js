@@ -16,6 +16,12 @@ const {
   COMPANY_SUB_ADMIN_BUNDLES
 } = require('../utils/permissions');
 const { isWorkEmail } = require('../utils/validators');
+const {
+  normalizePhone,
+  isValidMobile,
+  normalizeLandline,
+  phoneLookupVariants,
+} = require('../utils/phone');
 
 // ==================== HELPER FUNCTIONS ====================
 
@@ -119,6 +125,7 @@ exports.updateBasicInfo = async (req, res) => {
       designation,
       department,
       linkedinProfile,
+      landlineNumber,
       city,
       state,
       email,
@@ -148,15 +155,28 @@ exports.updateBasicInfo = async (req, res) => {
       }
     }
 
-    // If mobile/WhatsApp is not verified, allow updating it
-    if (mobile && !user.mobileVerified) {
-      const normalizedMobile = mobile.trim();
+    // The company primary number is no longer OTP-verified, so it stays
+    // editable at any point during onboarding.
+    if (mobile) {
+      // Stored as E.164 so the selected country code survives the round trip.
+      const normalizedMobile = normalizePhone(mobile);
+      if (!normalizedMobile || !isValidMobile(normalizedMobile)) {
+        return res.status(400).json({
+          success: false,
+          message: "Enter a valid company primary number for the selected country code",
+        });
+      }
       if (normalizedMobile !== user.mobile) {
-        const mobileExists = await User.findOne({ mobile: normalizedMobile });
+        // phoneLookupVariants also matches rows saved before E.164, which hold
+        // a bare 10-digit Indian number.
+        const mobileExists = await User.findOne({
+          mobile: { $in: phoneLookupVariants(normalizedMobile) },
+          _id: { $ne: user._id },
+        });
         if (mobileExists) {
           return res.status(400).json({
             success: false,
-            message: "Mobile/WhatsApp number is already registered by another user",
+            message: "This number is already registered by another user",
           });
         }
         user.mobile = normalizedMobile;
@@ -182,8 +202,31 @@ exports.updateBasicInfo = async (req, res) => {
     if (designation) company.designation = designation;
     if (department) company.department = department;
     if (linkedinProfile !== undefined) company.linkedinProfile = linkedinProfile;
+    if (landlineNumber !== undefined) {
+      const rawLandline = String(landlineNumber || '').trim();
+      if (!rawLandline) {
+        company.landlineNumber = '';
+      } else {
+        // Stored as the national number with its STD code ("011-23456789").
+        const normalizedLandline = normalizeLandline(rawLandline);
+        if (!normalizedLandline) {
+          return res.status(400).json({
+            success: false,
+            message: "Enter the landline's STD code and number, e.g. 011-23456789",
+          });
+        }
+        company.landlineNumber = normalizedLandline;
+      }
+    }
     if (city) company.city = city;
     if (state) company.state = state;
+
+    // At least one reachable number is required - the company primary number or
+    // the landline. Neither is OTP-verified.
+    const hasContactNumber = Boolean(
+      (user.mobile && String(user.mobile).trim()) ||
+      (company.landlineNumber && company.landlineNumber.trim())
+    );
 
     const isBasicInfoComplete = Boolean(
       company.companyName &&
@@ -194,7 +237,7 @@ exports.updateBasicInfo = async (req, res) => {
       company.city &&
       company.state &&
       user.emailVerified &&
-      user.mobileVerified
+      hasContactNumber
     );
 
     company.profileCompletion.basicInfo = isBasicInfoComplete;
@@ -277,6 +320,7 @@ exports.updateKYC = async (req, res) => {
       description,
       website,
       companyType,
+      companyTypeOther,
       yearEstablished,
       cinNumber,
       llpinNumber,
@@ -305,6 +349,9 @@ exports.updateKYC = async (req, res) => {
       description,
       website,
       companyType,
+      // Only meaningful alongside companyType 'Other'; cleared otherwise so a
+      // stale value cannot linger after the type is changed.
+      companyTypeOther: companyType === 'Other' ? String(companyTypeOther || '').trim() : '',
       yearEstablished,
       cinNumber,
       llpinNumber,
@@ -759,10 +806,23 @@ exports.uploadDocuments = async (req, res) => {
     if (cinNumber) company.documents.cinNumber = cinNumber;
     if (otherCompanyDocument) company.documents.otherCompanyDocument = otherCompanyDocument;
 
-    // Mark complete only if mandatory docs uploaded
+    // Mark complete only if the mandatory docs are present. GST and PAN are
+    // captured in the Company Info step; the Documents step requires the
+    // Authorized Signatory Proof plus at least one additional document.
+    const hasAdditionalDoc = !!(
+      company.documents.incorporationCertificate ||
+      company.documents.addressProof ||
+      company.documents.msme ||
+      company.documents.udyamCertificate ||
+      company.documents.cinNumber ||
+      company.documents.otherCompanyDocument
+    );
+
     company.profileCompletion.documents = !!(
       company.documents.gstCertificate &&
-      company.documents.panCard
+      company.documents.panCard &&
+      company.documents.authorizedSignatoryProof &&
+      hasAdditionalDoc
     );
 
     await company.save();
@@ -852,8 +912,9 @@ exports.getProfileCompletion = async (req, res) => {
 
     const completion = company.profileCompletion ? (company.profileCompletion.toObject ? company.profileCompletion.toObject() : company.profileCompletion) : {};
 
-    // Force basicInfo to false if email or mobile is not verified
-    if (!company.user?.emailVerified || !company.user?.mobileVerified) {
+    // Force basicInfo to false if the work email is not verified. The company
+    // primary number is not verified, so it is not gated here.
+    if (!company.user?.emailVerified) {
       completion.basicInfo = false;
     }
 
@@ -872,9 +933,8 @@ exports.getProfileCompletion = async (req, res) => {
         canSubmit:
           completion.basicInfo &&
           completion.kyc &&
-          completion.hiringPreferences &&
-          completion.billing &&
-          completion.legalConsents,
+          completion.legalConsents &&
+          completion.clientAgreement,
       },
     });
   } catch (error) {
@@ -882,6 +942,81 @@ exports.getProfileCompletion = async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Failed to fetch completion status",
+      error: error.message,
+    });
+  }
+};
+
+// @desc    Accept the Client Onboarding Agreement
+// @route   PUT /api/companies/profile/client-agreement
+exports.acceptClientAgreement = async (req, res) => {
+  try {
+    const company = await Company.findOne({ user: req.user._id });
+    if (!company) {
+      return res.status(404).json({ success: false, message: "Company not found" });
+    }
+
+    const { signatoryName, signatoryTitle, companyName } = req.body;
+
+    const name = String(signatoryName || '').trim();
+    const title = String(signatoryTitle || '').trim();
+    if (!name || !title) {
+      return res.status(400).json({
+        success: false,
+        message: "Signatory name and title are required to accept the agreement.",
+      });
+    }
+
+    // Already accepted agreements are immutable - re-accepting would silently
+    // rewrite the signatory on a binding record.
+    if (company.clientAgreement?.accepted) {
+      return res.json({
+        success: true,
+        message: "Agreement already accepted",
+        data: company.clientAgreement,
+      });
+    }
+
+    // One signing timestamp for both signature blocks, recorded server-side so
+    // it cannot be back-dated by the client.
+    const signedAt = new Date();
+
+    company.clientAgreement = {
+      accepted: true,
+      acceptedAt: signedAt,
+      acceptedIp: req.ip,
+      acceptedUserAgent: req.headers['user-agent'] || '',
+      agreementVersion: 'client-onboarding-2026-11-25',
+      companyName: String(companyName || company.companyName || '').trim(),
+      signatoryName: name,
+      signatoryTitle: title,
+    };
+    company.profileCompletion.clientAgreement = true;
+    await company.save();
+
+    await auditService.log({
+      actor: req.user._id,
+      actorRole: req.user.role || 'company',
+      actorEmail: req.user.email,
+      action: 'CLIENT_AGREEMENT_ACCEPTED',
+      entityType: 'Company',
+      entityId: company._id,
+      description: `Client Onboarding Agreement accepted by ${name} (${title}) at ${signedAt.toISOString()}`,
+      after: { clientAgreement: company.clientAgreement },
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent']
+    });
+
+    res.json({
+      success: true,
+      message: "Client Onboarding Agreement accepted successfully",
+      data: company.clientAgreement,
+    });
+  } catch (error) {
+    console.error('[COMPANY] Accept client agreement error:', error);
+    res.status(500).json({
+      success: false,
+      message: "Failed to accept agreement",
       error: error.message,
     });
   }
@@ -901,27 +1036,17 @@ exports.submitProfile = async (req, res) => {
       });
     }
 
-    // Check email and mobile verification
-    if (!user.emailVerified || !user.mobileVerified) {
-      const missing = [];
-      if (!user.emailVerified) missing.push("Email");
-      if (!user.mobileVerified) missing.push("WhatsApp Number");
+    // Only the work email is verified; the company primary number is not.
+    if (!user.emailVerified) {
       return res.status(400).json({
         success: false,
-        message: `Please verify your ${missing.join(" and ")} first to complete registration.`,
+        message: "Please verify your Email first to complete registration.",
       });
     }
 
-    const { basicInfo, kyc, hiringPreferences, billing, legalConsents } =
-      company.profileCompletion;
+    const { basicInfo, kyc, legalConsents, clientAgreement } = company.profileCompletion;
 
-    if (
-      !basicInfo ||
-      !kyc ||
-      !hiringPreferences ||
-      !billing ||
-      !legalConsents
-    ) {
+    if (!basicInfo || !kyc || !legalConsents || !clientAgreement) {
       return res.status(400).json({
         success: false,
         message: "Please complete all required sections",
@@ -1065,8 +1190,9 @@ exports.getDashboard = async (req, res) => {
 
     const profileCompletion = company.profileCompletion ? (company.profileCompletion.toObject ? company.profileCompletion.toObject() : company.profileCompletion) : {};
 
-    // Force basicInfo to false if email or mobile is not verified
-    if (!company.user?.emailVerified || !company.user?.mobileVerified) {
+    // Force basicInfo to false if the work email is not verified. The company
+    // primary number is not verified, so it is not gated here.
+    if (!company.user?.emailVerified) {
       profileCompletion.basicInfo = false;
     }
 

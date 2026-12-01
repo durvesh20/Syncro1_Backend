@@ -51,6 +51,21 @@ require('./models/DemoRequest');
 const app = express();
 
 /* =========================================================
+   CLIENT IP
+========================================================= */
+
+// Behind nginx, req.ip is the proxy's address unless Express is told how many
+// hops to trust. '1' = one reverse proxy; do NOT use `true`, which trusts a
+// client-supplied X-Forwarded-For header and lets callers spoof their IP.
+// Override with TRUST_PROXY_HOPS if another proxy or CDN is added in front.
+app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS || 1));
+
+// Normalises ::1 and ::ffff:x.x.x.x into readable addresses for every
+// downstream req.ip reader - audit logs, consent records, agreements.
+const { clientIpMiddleware } = require('./utils/clientIp');
+app.use(clientIpMiddleware);
+
+/* =========================================================
    SECURITY MIDDLEWARE
 ========================================================= */
 
