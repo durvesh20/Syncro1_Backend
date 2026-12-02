@@ -1394,7 +1394,7 @@ exports.resendOTP = async (req, res) => {
         action: 'creating',
         platform: 'Syncro1',
         merchantName: 'Syncro1',
-        supportContact: process.env.SUPPORT_PHONE || '+919920468129'
+        supportContact: process.env.SUPPORT_PHONE || '+919106265283'
       });
       return res.json({
         success: true,
@@ -1523,7 +1523,7 @@ exports.resendMobileOTP = async (req, res) => {
       action: 'creating',
       platform: 'Syncro1',
       merchantName: 'Syncro1',
-      supportContact: process.env.SUPPORT_PHONE || '+919920468129'
+      supportContact: process.env.SUPPORT_PHONE || '+919106265283'
     });
     res.json({
       success: true,

@@ -159,7 +159,7 @@ class WhatsAppService {
       action = 'creating',
       platform = 'Syncro1',
       merchantName = 'Syncro1',
-      supportContact = process.env.SUPPORT_PHONE || 'support@syncro1.com'
+      supportContact = process.env.SUPPORT_PHONE || '+919106265283'
     } = options;
 
     const otpStr = String(otp);
@@ -219,7 +219,7 @@ class WhatsAppService {
               { type: 'text', text: platform },         // {{2}} = "Syncro1"
               { type: 'text', text: merchantName },     // {{3}} = "Syncro1"
               { type: 'text', text: otpStr },           // {{4}} = "611923"
-              { type: 'text', text: supportContact }    // {{5}} = "+919920468129"
+              { type: 'text', text: supportContact }    // {{5}} = "+919106265283"
             ]
           },
           // ✅ URL button — must pass OTP as the dynamic URL suffix
