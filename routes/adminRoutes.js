@@ -2,6 +2,9 @@
 const express = require('express');
 const router = express.Router();
 
+// Shared single-document upload (Cloudinary, PDF/JPG/PNG, 2 MB, field name `document`)
+const { uploadDocument, handleUploadError } = require('../middleware/upload');
+
 const {
   // Dashboard & Analytics
   getDashboard,
@@ -1707,7 +1710,10 @@ const {
   triggerBackfill,
   createProgramPartners,
   updatePartnerPointsAndRank,
-  deleteProgramPartner
+  deleteProgramPartner,
+  uploadProgramDocument,
+  getManualProgramPartners,
+  addExistingProgramPartners
 } = require('../controllers/partnerProgramController');
 
 router.get('/partner-program/tournaments', getAllTournaments);
@@ -1724,7 +1730,18 @@ router.post('/partner-program/backfill', triggerBackfill);
 
 // Admin Talent Partner creation & Points/Rank Management
 router.post('/partner-program/partners', createProgramPartners);
+// Carry existing manual partners into another tournament (no duplicate records)
+router.get('/partner-program/manual-partners', getManualProgramPartners);
+router.post('/partner-program/partners/existing', addExistingProgramPartners);
 router.put('/partner-program/partners/:partnerId/rank-points', updatePartnerPointsAndRank);
 router.delete('/partner-program/partners/:partnerId', deleteProgramPartner);
+
+// Program "Description & Rules" PDF upload (multipart, field name: `document`)
+router.post(
+  '/partner-program/documents',
+  uploadDocument,
+  handleUploadError,
+  uploadProgramDocument
+);
 
 module.exports = router;

@@ -472,3 +472,78 @@ exports.deleteProgramPartner = async (req, res) => {
     });
   }
 };
+
+/**
+ * POST /api/admin/partner-program/documents
+ * Uploads the long-form "Description & Rules" PDF for a program.
+ * The file is handled by the shared `uploadDocument` middleware (field name
+ * `document`), which streams it to Cloudinary and puts the secure URL on
+ * req.file.path.
+ */
+exports.uploadProgramDocument = async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: 'No file uploaded'
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      message: 'Document uploaded successfully',
+      data: {
+        url: req.file.path,
+        fileName: req.file.originalname
+      }
+    });
+  } catch (error) {
+    console.error('Error uploading program document:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to upload program document',
+      error: error.message
+    });
+  }
+};
+
+/**
+ * GET /api/admin/partner-program/manual-partners
+ * Lists existing manual program partners so they can be carried into another
+ * tournament instead of a duplicate record being created.
+ */
+exports.getManualProgramPartners = async (req, res) => {
+  try {
+    const partners = await partnerProgramService.getManualProgramPartners();
+    return res.status(200).json({ success: true, data: partners });
+  } catch (error) {
+    console.error('Error listing manual program partners:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to list manual program partners',
+      error: error.message
+    });
+  }
+};
+
+/**
+ * POST /api/admin/partner-program/partners/existing
+ * Adds already-created manual partners to a tournament.
+ */
+exports.addExistingProgramPartners = async (req, res) => {
+  try {
+    const { tournamentId, partners } = req.body;
+    const result = await partnerProgramService.addExistingProgramPartners({
+      tournamentId,
+      partners,
+      adminUserId: req.user?._id
+    });
+    return res.status(200).json(result);
+  } catch (error) {
+    console.error('Error adding existing program partners:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to add existing program partners',
+      error: error.message
+    });
+  }
+};

@@ -424,7 +424,8 @@ async function getTournamentById(id, partnerId = null) {
  * Create a new tournament / program
  */
 async function createTournament(data, userId) {
-  const { title, description, bgImage, startDate, endDate, isActive, rules, recognitionBadges } = data;
+  const { title, description, bgImage, startDate, endDate, isActive, rules, recognitionBadges,
+    badgeRankingMode, programDetails } = data;
   const now = new Date();
   const start = startDate ? new Date(startDate) : now;
   const end = endDate ? new Date(endDate) : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
@@ -447,6 +448,8 @@ async function createTournament(data, userId) {
     status,
     rules: rules || {},
     recognitionBadges: Array.isArray(recognitionBadges) && recognitionBadges.length > 0 ? recognitionBadges : undefined,
+    badgeRankingMode: badgeRankingMode === 'RANK' ? 'RANK' : 'PERCENT',
+    programDetails: programDetails || undefined,
     createdBy: userId
   });
 
@@ -468,7 +471,8 @@ async function updateTournament(id, data, userId) {
     throw new Error('Tournament not found');
   }
 
-  const { title, description, bgImage, startDate, endDate, isActive, rules, recognitionBadges } = data;
+  const { title, description, bgImage, startDate, endDate, isActive, rules, recognitionBadges,
+    badgeRankingMode, programDetails } = data;
   const now = new Date();
   const start = startDate ? new Date(startDate) : tournament.startDate;
   const end = endDate ? new Date(endDate) : tournament.endDate;
@@ -491,6 +495,12 @@ async function updateTournament(id, data, userId) {
   if (rules) tournament.rules = { ...tournament.rules, ...rules };
   if (recognitionBadges !== undefined) {
     tournament.recognitionBadges = Array.isArray(recognitionBadges) ? recognitionBadges : [];
+  }
+  if (badgeRankingMode !== undefined) {
+    tournament.badgeRankingMode = badgeRankingMode === 'RANK' ? 'RANK' : 'PERCENT';
+  }
+  if (programDetails !== undefined) {
+    tournament.programDetails = programDetails;
   }
   tournament.createdBy = userId || tournament.createdBy;
 
@@ -930,7 +940,69 @@ async function processCandidateStageChange(candidateDoc) {
  * 26 - 50%:  Silver (🥈)
  * 51 - 100%: Bronze (🥉)
  */
-function getTierFromRank(rank, totalParticipants) {
+/**
+ * Resolves a custom badge tier key from its title/icon, so an admin-authored badge
+ * still reports as a recognisable tier to clients that switch on `tier`.
+ */
+function resolveBadgeTierKey(badge) {
+  const key = `${badge?.tier || ''} ${badge?.title || ''} ${badge?.icon || ''}`.toLowerCase();
+  if (key.includes('plat') || key.includes('💎')) return 'PLATINUM';
+  if (key.includes('gold') || key.includes('🥇')) return 'GOLD';
+  if (key.includes('silv') || key.includes('🥈')) return 'SILVER';
+  if (key.includes('bronz') || key.includes('🥉')) return 'BRONZE';
+  return null;
+}
+
+/**
+ * Builds a program's badge ladder.
+ *
+ * Mirrors getTierFromRank / buildBadgeLadder in the frontend
+ * (Syncro1-WebApp/src/utils/programRecognitionHelper.js) - keep the two in step.
+ *
+ * Badges are read in list order, top badge first. Each ranked badge owns a slice;
+ * its start is its own min* when set, otherwise the previous badge's end + 1. A
+ * badge with no end is a non-ranking accolade and is skipped without breaking the
+ * chain. Ranges that overlap the badge above, run backwards, or fall out of bounds
+ * are skipped rather than guessed at - the admin UI flags them at authoring time.
+ */
+function buildBadgeLadder(tournament) {
+  const isRankMode = String(tournament?.badgeRankingMode || '').toUpperCase() === 'RANK';
+  const list = Array.isArray(tournament?.recognitionBadges) ? tournament.recognitionBadges : [];
+
+  const ranked = [];
+  let previousEnd = 0;
+
+  for (const badge of list) {
+    const rawTo = isRankMode ? badge?.maxRank : badge?.maxPercentile;
+    if (rawTo === null || rawTo === undefined || rawTo === '') continue;
+
+    const rawFrom = isRankMode ? badge?.minRank : badge?.minPercentile;
+    const hasExplicitFrom = rawFrom !== null && rawFrom !== undefined && rawFrom !== '';
+    const from = hasExplicitFrom ? Number(rawFrom) : previousEnd + 1;
+    const to = Number(rawTo);
+
+    const inBounds = (v) => Number.isFinite(v) && v >= 1 && (isRankMode || v <= 100);
+    if (!inBounds(from) || !inBounds(to)) continue;
+    if (from <= previousEnd) continue;
+    if (to < from) continue;
+
+    ranked.push({
+      from,
+      to,
+      title: badge?.title || 'Recognition Tier',
+      icon: badge?.icon || '🎖️',
+      tierKey: badge?.tier || resolveBadgeTierKey(badge) || 'CUSTOM',
+      rangeLabel: isRankMode
+        ? (from === to ? `Rank ${to}` : `Rank ${from}–${to}`)
+        : `Top ${from}–${to}%`
+    });
+    previousEnd = to;
+  }
+
+  return { isRankMode, ranked };
+}
+
+function getTierFromRank(rank, totalParticipants, tournament = null) {
   if (!rank || rank <= 0) {
     return {
       tier: 'UNRANKED',
@@ -942,6 +1014,40 @@ function getTierFromRank(rank, totalParticipants) {
 
   const total = Math.max(1, totalParticipants || 1);
   const percentile = (rank / total) * 100;
+
+  // A program that defines its own ladder wins over the built-in 10/25/50/100 split.
+  const { isRankMode, ranked } = buildBadgeLadder(tournament);
+  if (ranked.length > 0) {
+    const measure = isRankMode ? rank : percentile;
+
+    // `from` is inclusive and whole, but a percentile is fractional: partner 21 of
+    // 200 sits at 10.5% and belongs in the 11-25 slice, not in a hole between the
+    // two. Comparing against `from - 1` keeps contiguous slices seamless while a
+    // deliberate gap still excludes everyone inside it.
+    const inSlice = (b) => measure > b.from - 1 && measure <= b.to;
+
+    // The leader always takes the top badge, unless the ladder starts below rank 1.
+    const matched = rank === 1 && ranked[0].from <= 1 ? ranked[0] : ranked.find(inSlice);
+
+    // No match means the ladder has a gap here, or stops short of the bottom of the
+    // board. Report that honestly rather than handing out a badge the admin never
+    // meant to reach this far - the admin UI warns about both cases.
+    if (!matched) {
+      return { tier: 'UNRANKED', name: 'Unranked', percentile, badge: null };
+    }
+
+    return {
+      tier: matched.tierKey,
+      name: matched.title,
+      range: matched.rangeLabel,
+      percentile,
+      badge: {
+        type: matched.tierKey,
+        title: `${matched.title} (${matched.rangeLabel})`,
+        icon: matched.icon
+      }
+    };
+  }
 
   if (rank === 1 || percentile <= 10) {
     return {
@@ -1151,7 +1257,7 @@ async function getLeaderboard({ limit = null, tournamentId = null } = {}) {
 
   const rankedPartners = processedPartners.map((item, index) => {
     const rank = index + 1;
-    const tierInfo = getTierFromRank(rank, totalParticipants);
+    const tierInfo = getTierFromRank(rank, totalParticipants, tournamentDoc);
     const badges = tierInfo.badge ? [tierInfo.badge] : [];
 
     return {
@@ -1186,7 +1292,7 @@ async function getLeaderboard({ limit = null, tournamentId = null } = {}) {
     for (const info of unrankedEnrolled) {
       const pDoc = info.partnerObj || missingDocsMap.get(info.partnerId);
       const nextRank = rankedPartners.length + 1;
-      const tierInfo = getTierFromRank(nextRank, totalParticipants);
+      const tierInfo = getTierFromRank(nextRank, totalParticipants, tournamentDoc);
       const badges = tierInfo.badge ? [tierInfo.badge] : [];
 
       rankedPartners.push({
@@ -2379,6 +2485,158 @@ async function createProgramPartners({ tournamentId, partners = [], adminUserId 
 }
 
 /**
+ * Lists every manually-created program partner, with the tournaments each one is
+ * already part of and their points there. Backs the "add an existing partner"
+ * picker so the same firm can be carried into a new tournament instead of a
+ * duplicate StaffingPartner record being created for it.
+ */
+async function getManualProgramPartners() {
+  const partners = await StaffingPartner.find({ isManualProgramPartner: true })
+    .select('firstName lastName firmName city state designation user createdAt')
+    .sort({ createdAt: -1 })
+    .lean();
+
+  if (partners.length === 0) return [];
+
+  const partnerIds = partners.map(p => p._id);
+
+  // Which tournaments each partner already appears in.
+  const tournaments = await PartnerTournament.find({ 'participants.partner': { $in: partnerIds } })
+    .select('title startDate endDate participants')
+    .lean();
+
+  // Points per partner per tournament, so the picker can show prior standing.
+  const pointsAgg = await PartnerPointEvent.aggregate([
+    { $match: { partner: { $in: partnerIds } } },
+    { $group: { _id: { partner: '$partner', tournament: '$tournament' }, points: { $sum: '$points' } } }
+  ]);
+
+  const pointsMap = new Map();
+  for (const row of pointsAgg) {
+    pointsMap.set(`${row._id.partner}_${row._id.tournament}`, row.points);
+  }
+
+  return partners.map(partner => {
+    const pid = String(partner._id);
+    const memberships = tournaments
+      .filter(t => (t.participants || []).some(p => String(p.partner) === pid))
+      .map(t => ({
+        tournamentId: t._id,
+        title: t.title,
+        startDate: t.startDate,
+        endDate: t.endDate,
+        points: pointsMap.get(`${pid}_${t._id}`) || 0
+      }))
+      .sort((a, b) => new Date(b.startDate) - new Date(a.startDate));
+
+    return {
+      partnerId: partner._id,
+      firmName: partner.firmName,
+      partnerName: `${partner.firstName || ''} ${partner.lastName || ''}`.trim(),
+      city: partner.city,
+      state: partner.state,
+      designation: partner.designation,
+      createdAt: partner.createdAt,
+      tournaments: memberships,
+      tournamentsCount: memberships.length,
+      lastPoints: memberships.length > 0 ? memberships[0].points : 0
+    };
+  });
+}
+
+/**
+ * Adds EXISTING manual program partners to a tournament, rather than creating new
+ * records for them. Each entry takes the same points / targetRank / customBreakdown
+ * options as creation, scored fresh for the target tournament - a partner's points
+ * are per-tournament, so this never touches their standing anywhere else.
+ */
+async function addExistingProgramPartners({ tournamentId, partners = [], adminUserId = null }) {
+  if (!tournamentId || !mongoose.Types.ObjectId.isValid(tournamentId)) {
+    throw new Error('Valid Tournament ID is required');
+  }
+  if (!Array.isArray(partners) || partners.length === 0) {
+    throw new Error('At least one partner must be selected');
+  }
+
+  const tournament = await PartnerTournament.findById(tournamentId);
+  if (!tournament) throw new Error('Tournament not found');
+  if (!tournament.participants) tournament.participants = [];
+
+  const added = [];
+  const skipped = [];
+
+  for (const item of partners) {
+    const partnerId = item?.partnerId;
+    if (!partnerId || !mongoose.Types.ObjectId.isValid(partnerId)) {
+      skipped.push({ partnerId, reason: 'Invalid partner id' });
+      continue;
+    }
+
+    const partner = await StaffingPartner.findById(partnerId);
+    if (!partner) {
+      skipped.push({ partnerId, reason: 'Partner not found' });
+      continue;
+    }
+    // Only manual program partners may be moved between tournaments this way; real
+    // talent partners join a challenge themselves.
+    if (!partner.isManualProgramPartner) {
+      skipped.push({ partnerId, reason: 'Not a manual program partner' });
+      continue;
+    }
+
+    let targetPoints = 0;
+    if (item.customBreakdown && typeof item.customBreakdown === 'object') {
+      const sc = Math.max(0, parseInt(item.customBreakdown.s1_review ?? item.customBreakdown.screened ?? 0, 10) || 0);
+      const sub = Math.max(0, parseInt(item.customBreakdown.s1_screen_select ?? item.customBreakdown.submitted ?? 0, 10) || 0);
+      const intv = Math.max(0, parseInt(item.customBreakdown.client_screen_select ?? item.customBreakdown.company_screen_select ?? item.customBreakdown.interviewed ?? 0, 10) || 0);
+      const r2 = Math.max(0, parseInt(item.customBreakdown.round_2_selection ?? item.customBreakdown.selected ?? 0, 10) || 0);
+      const off = Math.max(0, parseInt(item.customBreakdown.offered ?? 0, 10) || 0);
+      const jn = Math.max(0, parseInt(item.customBreakdown.joined ?? 0, 10) || 0);
+      targetPoints = (sc * 10) + (sub * 10) + (intv * 10) + (r2 * 10) + (off * 20) + (jn * 20);
+    } else if (item.targetRank !== undefined && item.targetRank !== null && item.targetRank !== '') {
+      const calc = await calculatePointsForTargetRank(tournament._id, partner._id, item.targetRank);
+      targetPoints = calc.targetPoints;
+    } else if (item.points !== undefined && item.points !== null && item.points !== '') {
+      targetPoints = Math.max(0, parseInt(item.points, 10) || 0);
+    }
+
+    await setPartnerTotalPoints(
+      tournament._id,
+      partner._id,
+      targetPoints,
+      adminUserId,
+      item.targetRank ? `Carried over at rank #${item.targetRank}` : `Carried over with ${targetPoints} points`,
+      item.customBreakdown || null
+    );
+
+    const alreadyIn = tournament.participants.some(
+      p => String(p.partner?._id || p.partner || p) === String(partner._id)
+    );
+    if (!alreadyIn) {
+      tournament.participants.push({ partner: partner._id, joinedAt: new Date() });
+    }
+
+    added.push({
+      partnerId: partner._id,
+      firmName: partner.firmName,
+      partnerName: `${partner.firstName || ''} ${partner.lastName || ''}`.trim(),
+      totalPoints: targetPoints,
+      alreadyEnrolled: alreadyIn
+    });
+  }
+
+  await tournament.save();
+
+  return {
+    success: true,
+    message: `Added ${added.length} existing partner(s) to ${tournament.title}`
+      + (skipped.length > 0 ? `, skipped ${skipped.length}` : ''),
+    partners: added,
+    skipped
+  };
+}
+
+/**
  * Delete a manually created program partner
  */
 async function deleteProgramPartner({ tournamentId, partnerId }) {
@@ -2428,6 +2686,11 @@ async function deleteProgramPartner({ tournamentId, partnerId }) {
 module.exports = {
   STAGE_POINTS,
   STAGES,
+  getManualProgramPartners,
+  addExistingProgramPartners,
+  // exported for parity testing against the frontend ladder
+  getTierFromRank,
+  buildBadgeLadder,
   formatTournament,
   getCurrentTournament,
   getAllTournaments,

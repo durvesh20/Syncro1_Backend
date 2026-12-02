@@ -27,9 +27,36 @@ const partnerTournamentSchema = new mongoose.Schema({
       type: String,
       default: ''
     },
+    // Short one-line criteria shown on every badge card.
     desc: {
       type: String,
       default: ''
+    },
+    // Optional long-form notes shown under the criteria on the badge card.
+    details: {
+      type: String,
+      default: ''
+    },
+    // Percentile slice this badge covers, used when badgeRankingMode === 'PERCENT'.
+    // A null `min` means "start where the badge above ended" - that is the normal
+    // state and must NOT be backfilled, or ladders stop adjusting when an admin
+    // edits a badge above. Only a deliberate gap sets it explicitly.
+    minPercentile: {
+      type: Number,
+      default: null
+    },
+    maxPercentile: {
+      type: Number,
+      default: null
+    },
+    // Absolute rank slice, used when badgeRankingMode === 'RANK'.
+    minRank: {
+      type: Number,
+      default: null
+    },
+    maxRank: {
+      type: Number,
+      default: null
     }
   }],
   startDate: {
@@ -77,6 +104,40 @@ const partnerTournamentSchema = new mongoose.Schema({
     submittedPoints: { type: Number, default: 10 },
     interviewPoints: { type: Number, default: 10 },
     selectedPoints: { type: Number, default: 10 }
+  },
+  // How this program awards badges: by share of the leaderboard, or by absolute
+  // position. Both sets of ranges live on every badge, so switching back and forth
+  // never discards the numbers an admin already entered.
+  badgeRankingMode: {
+    type: String,
+    enum: ['PERCENT', 'RANK'],
+    default: 'PERCENT'
+  },
+  // Long-form "Description & Rules" shown on the program detail page only. Separate
+  // from `description`, which is the short slogan shown on cards.
+  programDetails: {
+    // Nested path literally named `type`; the inner object is what makes Mongoose
+    // read this as a sub-path rather than a type declaration for programDetails.
+    type: {
+      type: String,
+      enum: ['TEXT', 'PDF'],
+      default: 'TEXT'
+    },
+    text: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    pdfUrl: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    pdfName: {
+      type: String,
+      default: '',
+      trim: true
+    }
   }
 }, {
   timestamps: true
